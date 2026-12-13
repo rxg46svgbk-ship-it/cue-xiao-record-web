@@ -8,6 +8,18 @@
   const start = document.getElementById('start');
   const stop = document.getElementById('stop');
   const status = document.getElementById('status');
+  const capacity = document.getElementById('capacity');
+  const attitude = document.getElementById('attitude');
+  const tail = document.getElementById('tail');
+  const rise = document.getElementById('rise');
+  const roll = document.getElementById('roll');
+  const history = document.getElementById('history');
+  const refresh = document.getElementById('refresh');
+  const list = document.getElementById('records');
+  const recordNote = document.getElementById('record-note');
+  const exportPanel = document.getElementById('export');
+  const download = document.getElementById('file');
+  const share = document.getElementById('share');
 
   let device;
   let rx;
@@ -17,23 +29,50 @@
   let board;
   let slot;
   let timer;
+  let lastPose = 0;
+  let lastCapacity = 0;
+  let csvFile;
+  let csvUrl;
 
   function render() {
     connect.hidden = Boolean(board);
     connect.disabled = busy || !navigator.bluetooth;
     start.disabled = busy || !board?.ready || board.active;
     stop.disabled = busy || !board?.active;
+    history.hidden = !board && !csvFile;
+    const locked = busy || !board?.ready || board.active;
+    refresh.disabled = locked;
+    list.querySelectorAll('button').forEach(button => { button.disabled = locked; });
   }
 
   function onPacket(event) {
     const data = event.target.value;
-    if (pending && data?.byteLength >= 20 && data.getUint8(0) === 0x52 &&
-        data.getUint8(1) === pending.code) pending.finish(null, data);
+    if (!data || data.byteLength !== 20) return;
+    const tag = data.getUint8(0);
+    if (tag === 0x50 && data.getUint8(1) === 1) {
+      const now = Date.now();
+      if (now - lastPose < 250) return;
+      lastPose = now;
+      attitude.hidden = false;
+      const angle = (offset, negative, positive) => {
+        const value = data.getInt16(offset, true) / 100;
+        return Math.abs(value) < 0.05 ? '0.0°' : (value < 0 ? negative : positive) + Math.abs(value).toFixed(1) + '°';
+      };
+      tail.textContent = (data.getUint8(2) & 1) ? angle(12, '左 ', '右 ') : '—';
+      rise.textContent = angle(16, '下 ', '上 ');
+      roll.textContent = angle(14, '−', '+');
+    } else if (pending && (
+      (tag === 0x52 && data.getUint8(1) === pending.code) ||
+      (tag === 0x44 && pending.code === 0x52 && data.getUint8(1) === pending.index &&
+        data.getUint16(2, true) === (pending.frame & 65535))
+    )) {
+      pending.finish(null, data);
+    }
   }
 
-  function request(op, index = 0) {
+  function request(op, index = 0, frame = 0) {
     const code = op.charCodeAt(0);
-    const packet = Uint8Array.of(code, index, 0, 0);
+    const packet = Uint8Array.of(code, index | ((frame >>> 16) << 7), frame & 255, (frame >>> 8) & 255);
     return new Promise((resolve, reject) => {
       const finish = (error, result) => {
         clearTimeout(timeout);
@@ -41,8 +80,8 @@
         if (error) reject(error);
         else resolve(result);
       };
-      const timeout = setTimeout(() => finish(new Error('小板回复超时')), 4500);
-      pending = { code, finish };
+      const timeout = setTimeout(() => finish(new Error('小板回复超时')), op === 'D' ? 18000 : 4500);
+      pending = { code, index, frame, finish };
       Promise.resolve().then(() => rx.writeValueWithResponse ?
         rx.writeValueWithResponse(packet) : rx.writeValue(packet)).catch(error => {
         if (pending?.finish === finish) finish(error);
@@ -57,15 +96,26 @@
     device?.removeEventListener('gattserverdisconnected', disconnect);
     rx = tx = board = device = undefined;
     slot = undefined;
+    attitude.hidden = capacity.hidden = true;
+    list.replaceChildren();
+    lastCapacity = lastPose = 0;
     status.textContent = '蓝牙已断开。重新连接可查看录制状态。';
     render();
   }
 
-  async function readState() {
+  async function readState(keepStatus = false) {
     const info = await request('I');
     if (info.getUint8(2) !== 0) throw new Error('小板状态读取失败');
     const flags = info.getUint8(4);
-    board = { active: Boolean(flags & 2), ready: (flags & 13) === 5 };
+    const wasActive = board?.active;
+    board = { active: Boolean(flags & 2), ready: (flags & 13) === 5, slots: info.getUint8(5) };
+    if ((flags & 32) && Date.now() - lastCapacity >= 3000) {
+      lastCapacity = Date.now();
+      const kib = (info.getUint32(12, true) / 1024).toFixed(0);
+      const seconds = Math.floor(info.getUint32(16, true) / 200);
+      capacity.textContent = '剩余 ' + kib + ' KiB · 约 ' + Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒';
+      capacity.hidden = false;
+    }
     if (board.active) {
       status.textContent = '正在录制 · ' + info.getUint32(8, true) + ' 帧';
       return;
@@ -75,14 +125,107 @@
       slot = undefined;
       if (saved.getUint8(2) === 0 && saved.getUint32(4, true) > 0 && saved.getUint8(12) === 2) {
         status.textContent = '空间已满，小板已自动保存。';
+        await refreshRecords();
         return;
       }
       status.textContent = '录制已停止，请核对小板上的记录。';
+      await refreshRecords();
       return;
     }
+    if (wasActive) await refreshRecords();
+    if (keepStatus && !wasActive) return;
     status.textContent = board.ready ? '小板已连接，可以录制。' :
       (flags & 8) ? '小板正在待机，请先唤醒。' : '小板存储或传感器未就绪。';
   }
+
+  async function header(index) {
+    const reply = await request('L', index);
+    if (reply.getUint8(2) !== 0 || reply.getUint8(3) !== index) throw new Error('小板记录读取失败');
+    return { frames: reply.getUint32(4, true), duration: reply.getUint32(8, true), reason: reply.getUint8(12) };
+  }
+
+  async function refreshRecords() {
+    if (!board?.ready || board.active) return;
+    const rows = [];
+    for (let index = 0; index < board.slots; index++) {
+      const item = await header(index);
+      if (!item.frames) continue;
+      const row = document.createElement('li');
+      const meta = document.createElement('div');
+      const name = document.createElement('strong');
+      name.textContent = '记录槽 ' + (index + 1);
+      const detail = document.createElement('small');
+      detail.textContent = (item.duration / 1e6).toFixed(2) + ' 秒 · ' + item.frames + ' 帧' +
+        (item.reason === 2 ? ' · 自动保存' : '');
+      meta.append(name, detail);
+      const actions = document.createElement('div');
+      actions.className = 'actions';
+      const take = document.createElement('button');
+      take.className = 'small';
+      take.textContent = '取回 CSV';
+      take.onclick = () => run(() => exportRecord(index, item));
+      const remove = document.createElement('button');
+      remove.className = 'secondary small';
+      remove.textContent = '删除';
+      remove.onclick = () => {
+        if (!window.confirm('删除小板上的记录槽 ' + (index + 1) + '？')) return;
+        return run(async () => {
+          if (!await verifyRecord(index, item)) return;
+          const reply = await request('D', index);
+          await readState(true);
+          await refreshRecords();
+          recordNote.textContent = reply.getUint8(2) === 0 ? '已从小板删除。' : '小板未确认删除。';
+        });
+      };
+      actions.append(take, remove);
+      row.append(meta, actions);
+      rows.push(row);
+    }
+    list.replaceChildren(...rows);
+    recordNote.textContent = rows.length ? '板载 ' + rows.length + ' 条' : '小板上暂无记录。';
+  }
+
+  async function verifyRecord(index, expected) {
+    const current = await header(index);
+    if (current.frames === expected.frames && current.duration === expected.duration && current.reason === expected.reason) return true;
+    await refreshRecords();
+    recordNote.textContent = '记录已变化，请重新选择。';
+    return false;
+  }
+
+  async function exportRecord(index, item) {
+    if (!await verifyRecord(index, item)) return;
+    const lines = ['t_us,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps'];
+    let lastTimestamp = -1;
+    for (let frame = 0; frame < item.frames; frame++) {
+      if (frame % 32 === 0) recordNote.textContent = '正在取回 ' + frame + ' / ' + item.frames + ' 帧';
+      const reply = await request('R', index, frame);
+      if (reply.getUint8(0) !== 0x44) throw new Error('小板没有返回第 ' + (frame + 1) + ' 帧');
+      const timestamp = reply.getUint32(4, true);
+      if (timestamp <= lastTimestamp) throw new Error('原始数据时间戳顺序异常');
+      lastTimestamp = timestamp;
+      const row = [timestamp];
+      for (let axis = 0; axis < 6; axis++) {
+        row.push((reply.getInt16(8 + axis * 2, true) * (axis < 3 ? 0.000488 : 0.07)).toFixed(6));
+      }
+      lines.push(row.join(','));
+    }
+    if (csvUrl) URL.revokeObjectURL(csvUrl);
+    csvFile = new File([lines.join('\n') + '\n'], 'xiao-record-' + (index + 1) + '-' + Date.now() + '.csv', { type: 'text/csv' });
+    csvUrl = URL.createObjectURL(csvFile);
+    download.href = csvUrl;
+    download.download = csvFile.name;
+    share.hidden = !navigator.canShare?.({ files: [csvFile] });
+    exportPanel.hidden = false;
+    recordNote.textContent = '已取回 ' + item.frames + ' 帧，点「下载 CSV」保存。';
+  }
+
+  share.onclick = async () => {
+    try { await navigator.share({ files: [csvFile] }); }
+    catch (error) {
+      if (error.name !== 'AbortError') recordNote.textContent = '未能打开分享，可以点「下载 CSV」。';
+    }
+  };
 
   async function run(action) {
     if (busy) return;
@@ -114,6 +257,7 @@
     tx.addEventListener('characteristicvaluechanged', onPacket);
     await tx.startNotifications();
     await readState();
+    await refreshRecords();
   });
 
   start.onclick = () => run(async () => {
@@ -129,12 +273,15 @@
       slot = undefined;
       board.active = false;
       status.textContent = '已保存到小板 · 记录槽 ' + (reply.getUint8(3) + 1);
+      await readState(true);
+      await refreshRecords();
     } else {
       const knownSlot = slot !== undefined;
       await readState();
       if (!knownSlot || board.active) status.textContent = '小板未确认保存，请核对小板上的记录。';
     }
   });
+  refresh.onclick = () => run(async () => { await readState(true); await refreshRecords(); });
 
   if (!navigator.bluetooth) status.textContent = 'iPhone 请用 Bluefy 打开此 HTTPS 页面。';
   render();

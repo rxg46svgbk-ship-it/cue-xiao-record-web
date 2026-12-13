@@ -15,6 +15,7 @@ main {
 header p, .note { color: #b7c9c2; }
 h1, p { margin: 0; }
 h1 { font-size: clamp(2rem, 8vw, 2.625rem); }
+h2 { margin: 0; font-size: 1.06rem; }
 header p { margin-top: 0.35rem; }
 section {
   display: grid;
@@ -40,3 +41,13 @@ button:focus-visible { outline: 2px solid #f5f3e9; outline-offset: 3px; }
 .secondary { background: transparent; color: #f5f3e9; border-color: #77988a; }
 .finish { background: #f3bf77; }
 .note { margin-top: 0.3rem; font-size: 0.875rem; text-align: center; }
+.version { margin-top: 1rem; color: #b7c9c2; font-size: 0.8rem; text-align: center; }
+.angles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; }
+.angles div { display: grid; align-content: start; gap: 0.3rem; padding: 0.55rem 0.3rem; border-radius: 0.6rem; background: #101e1c; text-align: center; }
+.angles span, li small { color: #b7c9c2; font-size: 0.85rem; }
+.heading, li, .actions { display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; flex-wrap: wrap; }
+ul { margin: 0; padding: 0; list-style: none; }
+li { padding: 0.65rem 0; border-top: 1px solid #38564d; }
+li div:first-child { display: grid; gap: 0.25rem; }
+.small { min-height: 2.75rem; padding: 0.5rem 0.65rem; font-size: 0.9rem; }
+a.small { display: inline-flex; align-items: center; color: #10241a; background: #82d3ab; border-radius: 0.65rem; text-decoration: none; font-weight: 700; }

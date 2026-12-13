@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101e1c">
   <title>球杆蓝牙录制</title>
-  <link rel="stylesheet" href="style.css">
-  <script src="record.js" defer></script>
+  <link rel="stylesheet" href="style.css?v=2">
+  <script src="record.js?v=2" defer></script>
 </head>
 <body>
   <main>
@@ -20,7 +20,29 @@
       <button id="start" type="button" disabled>开始录制</button>
       <button id="stop" class="finish" type="button" disabled>结束并保存</button>
       <p class="note">记录保存在小板上</p>
+      <p id="capacity" class="note" hidden></p>
     </section>
+    <section id="attitude" aria-label="球杆实时角度" hidden>
+      <h2>球杆实时角度</h2>
+      <div class="angles">
+        <div><span>杆尾左右</span><strong id="tail">—</strong></div>
+        <div><span>杆身上下</span><strong id="rise">—</strong></div>
+        <div><span>绕杆旋转</span><strong id="roll">—</strong></div>
+      </div>
+    </section>
+    <section id="history" aria-label="小板记录" hidden>
+      <div class="heading">
+        <h2>小板记录</h2>
+        <button id="refresh" class="secondary small" type="button">刷新</button>
+      </div>
+      <p id="record-note" class="note" role="status"></p>
+      <ul id="records"></ul>
+      <div id="export" class="actions" hidden>
+        <a id="file" class="small">下载 CSV</a>
+        <button id="share" class="secondary small" type="button" hidden>存到文件</button>
+      </div>
+    </section>
+    <p class="version">网页 v2</p>
   </main>
 </body>
 </html>
