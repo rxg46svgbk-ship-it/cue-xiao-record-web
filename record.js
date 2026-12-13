@@ -63,21 +63,30 @@
       roll.textContent = angle(14, '−', '+');
     } else if (pending && (
       (tag === 0x52 && data.getUint8(1) === pending.code) ||
-      (tag === 0x44 && pending.code === 0x52 && data.getUint8(1) === pending.index &&
-        data.getUint16(2, true) === (pending.frame & 65535))
+      (tag === 0x44 && pending.code === 0x52 && data.getUint8(1) === pending.index)
     )) {
       pending.receive(data);
     }
   }
 
-  function request(op, index = 0, frame = 0) {
+  async function request(op, index = 0) {
+    const [reply] = await exchange(op, index);
+    return reply;
+  }
+
+  function exchange(op, index, firstFrame = 0, count = 1) {
     if (pending || !rx) throw new Error('蓝牙尚未就绪');
     const writer = rx;
     const code = op.charCodeAt(0);
-    const packet = Uint8Array.of(code, index | ((frame >>> 16) << 7), frame & 255, (frame >>> 8) & 255);
+    const packet = new Uint8Array(count * 4);
+    for (let i = 0; i < count; i++) {
+      const frame = firstFrame + i;
+      packet.set([code, index | ((frame >>> 16) << 7), frame & 255, (frame >>> 8) & 255], i * 4);
+    }
     return new Promise((resolve, reject) => {
       let writeDone = false;
-      let reply;
+      let received = 0;
+      const replies = new Array(count);
       const finish = (error, result) => {
         if (pending?.finish !== finish) return;
         clearTimeout(timeout);
@@ -86,16 +95,24 @@
         else resolve(result);
       };
       const receive = data => {
-        reply = new DataView(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
-        if (writeDone) finish(null, reply);
+        const isFrame = data.getUint8(0) === 0x44;
+        if (op === 'R' && !isFrame && count > 1) return;
+        const position = isFrame ? (data.getUint16(2, true) - firstFrame) & 65535 : 0;
+        if (position >= count || replies[position]) return;
+        replies[position] = new DataView(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+        received++;
+        if (writeDone && received === count) finish(null, replies);
       };
-      const timeout = setTimeout(() => finish(new Error('蓝牙写入或小板回复超时')), op === 'D' ? 18000 : 4500);
-      pending = { code, index, frame, receive, finish };
+      const timeout = setTimeout(() => {
+        if (count > 1 && writeDone) finish(null, replies);
+        else finish(new Error('蓝牙写入或小板回复超时'));
+      }, count > 1 ? 1800 : op === 'D' ? 18000 : 4500);
+      pending = { code, index, receive, finish };
       // The notification can arrive before the browser finishes the GATT write.
       Promise.resolve().then(() => writer.writeValueWithResponse ?
         writer.writeValueWithResponse(packet) : writer.writeValue(packet)).then(() => {
         writeDone = true;
-        if (reply) finish(null, reply);
+        if (received === count) finish(null, replies);
       }, finish);
     });
   }
@@ -208,10 +225,9 @@
     if (!await verifyRecord(index, item)) return;
     const lines = ['t_us,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps'];
     let lastTimestamp = -1;
-    for (let frame = 0; frame < item.frames; frame++) {
-      if (frame % 32 === 0) recordNote.textContent = '正在取回 ' + frame + ' / ' + item.frames + ' 帧';
-      const reply = await request('R', index, frame);
-      if (reply.getUint8(0) !== 0x44) throw new Error('小板没有返回第 ' + (frame + 1) + ' 帧');
+    let batchSize = 4;
+    let lastProgress = -Infinity;
+    const append = reply => {
       const timestamp = reply.getUint32(4, true);
       if (timestamp <= lastTimestamp) throw new Error('原始数据时间戳顺序异常');
       lastTimestamp = timestamp;
@@ -220,7 +236,25 @@
         row.push((reply.getInt16(8 + axis * 2, true) * (axis < 3 ? 0.000488 : 0.07)).toFixed(6));
       }
       lines.push(row.join(','));
+    };
+    for (let frame = 0; frame < item.frames; ) {
+      if (Date.now() - lastProgress >= 250) {
+        lastProgress = Date.now();
+        recordNote.textContent = (batchSize === 1 ? '逐帧取回 ' : '正在取回 ') + frame + ' / ' + item.frames + ' 帧';
+      }
+      const count = Math.min(batchSize, item.frames - frame);
+      const replies = await exchange('R', index, frame, count);
+      if (count > 1 && replies.includes(undefined)) {
+        batchSize = 1;
+        lastProgress = -Infinity;
+      }
+      for (let i = 0; i < count; i++, frame++) {
+        const reply = replies[i] ?? (await exchange('R', index, frame))[0];
+        if (reply.getUint8(0) !== 0x44) throw new Error('小板没有返回第 ' + (frame + 1) + ' 帧');
+        append(reply);
+      }
     }
+    if (lastTimestamp !== item.duration) throw new Error('末帧时间与记录头不一致，本次未保存');
     if (csvUrl) URL.revokeObjectURL(csvUrl);
     csvFile = new File([lines.join('\n') + '\n'], 'xiao-record-' + (index + 1) + '-' + Date.now() + '.csv', { type: 'text/csv' });
     csvUrl = URL.createObjectURL(csvFile);
