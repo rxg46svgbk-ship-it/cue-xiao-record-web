@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101e1c">
+  <title>球杆蓝牙录制</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="record.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>球杆录制</h1>
+      <p>taiqiu-xiao</p>
+    </header>
+    <section aria-label="录制控制">
+      <p id="status" role="status" aria-live="polite">等待连接小板</p>
+      <button id="connect" class="secondary" type="button">连接蓝牙</button>
+      <button id="start" type="button" disabled>开始录制</button>
+      <button id="stop" class="finish" type="button" disabled>结束并保存</button>
+      <p class="note">记录保存在小板上</p>
+    </section>
+  </main>
+</body>
+</html>
