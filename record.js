@@ -66,26 +66,37 @@
       (tag === 0x44 && pending.code === 0x52 && data.getUint8(1) === pending.index &&
         data.getUint16(2, true) === (pending.frame & 65535))
     )) {
-      pending.finish(null, data);
+      pending.receive(data);
     }
   }
 
   function request(op, index = 0, frame = 0) {
+    if (pending || !rx) throw new Error('蓝牙尚未就绪');
+    const writer = rx;
     const code = op.charCodeAt(0);
     const packet = Uint8Array.of(code, index | ((frame >>> 16) << 7), frame & 255, (frame >>> 8) & 255);
     return new Promise((resolve, reject) => {
+      let writeDone = false;
+      let reply;
       const finish = (error, result) => {
+        if (pending?.finish !== finish) return;
         clearTimeout(timeout);
         pending = undefined;
         if (error) reject(error);
         else resolve(result);
       };
-      const timeout = setTimeout(() => finish(new Error('小板回复超时')), op === 'D' ? 18000 : 4500);
-      pending = { code, index, frame, finish };
-      Promise.resolve().then(() => rx.writeValueWithResponse ?
-        rx.writeValueWithResponse(packet) : rx.writeValue(packet)).catch(error => {
-        if (pending?.finish === finish) finish(error);
-      });
+      const receive = data => {
+        reply = new DataView(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+        if (writeDone) finish(null, reply);
+      };
+      const timeout = setTimeout(() => finish(new Error('蓝牙写入或小板回复超时')), op === 'D' ? 18000 : 4500);
+      pending = { code, index, frame, receive, finish };
+      // The notification can arrive before the browser finishes the GATT write.
+      Promise.resolve().then(() => writer.writeValueWithResponse ?
+        writer.writeValueWithResponse(packet) : writer.writeValue(packet)).then(() => {
+        writeDone = true;
+        if (reply) finish(null, reply);
+      }, finish);
     });
   }
 
